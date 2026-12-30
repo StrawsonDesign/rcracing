@@ -1,0 +1,784 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RC dirt racer</title>
+<meta name="claude:search" content="A simple top-down RC car racing game. The whole dirt track stays fixed on one screen while the player steers a small red buggy against three computer drivers. Three tracks: an open meadow course, a club plot and a jump park, the last two with PVC pipe barriers, where hard crashes flip the car and a turn marshal runs out to right it. All tracks have dirt jumps. Arrow keys, WASD or touch buttons. Similar to Dust Racing 2D, Micro Machines and Super Off Road.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,600;1,800&display=swap">
+<style>
+*{box-sizing:border-box}
+body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;background:#33521f;color:#fff8e8;color-scheme:dark;font:600 20px/1.2 "Barlow Condensed","Arial Narrow",sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none}
+header{display:flex;flex-wrap:wrap;justify-content:center;gap:2px 32px;padding:8px 16px;background:#24210f}
+header b{font-size:26px;font-variant-numeric:tabular-nums;margin-left:6px}
+#stage{flex:1;min-height:0;position:relative;display:grid;place-items:center}
+canvas{position:absolute;inset:0;margin:auto}
+#fps{position:absolute;top:8px;right:12px;z-index:1}
+#panel{z-index:2;overflow:auto;position:absolute;inset:0;display:grid;place-content:safe center;justify-items:center;gap:14px;padding:16px;text-align:center;background:#1d1a0bb8}
+[hidden]{display:none!important}
+#menu{display:grid;gap:8px;width:min(300px,80vw)}
+#menu button{background:#5b5230}#menu :is(#track-pick,#laps,#level,#rate){display:flex;justify-content:space-between;align-items:center;padding-inline:14px}
+#menu :is(#track-pick,#laps,#level,#rate)::before{content:'\2039'}#menu :is(#track-pick,#laps,#level,#rate)::after{content:'\203A'}
+#menu #go{background:#d3321d}
+#menu button:hover{filter:brightness(1.15)}
+h1{margin:0;font:italic 800 clamp(34px,7vw,64px)/1 "Barlow Condensed","Arial Narrow",sans-serif}
+p{margin:0;white-space:pre-line}
+button{font:inherit;color:#fff8e8;border:0;border-radius:8px;min-height:48px;padding:8px 26px;background:#d3321d;cursor:pointer;touch-action:none}
+button:focus-visible{outline:3px solid #ffd54a;outline-offset:3px}
+#touch{display:none;justify-content:space-between;gap:8px;padding:10px;background:#24210f}
+#touch button{flex:1;min-height:64px;padding:4px;background:#5b5230}
+@media(pointer:coarse){#touch{display:flex}}
+</style>
+</head>
+<body>
+<header>
+  <span>Lap<b id="lap">1/5</b></span><span>Position<b id="pos">4/4</b></span>
+  <span>Time<b id="time">0:00.0</b></span><span>Best lap<b id="best">–</b></span>
+</header>
+<div id="stage">
+  <canvas id="track" aria-label="Top-down race track"></canvas>
+  <canvas id="skids"></canvas>
+  <canvas id="game"></canvas>
+  <span id="fps" hidden></span>
+  <div id="panel">
+    <h1 id="title">RC dirt racer</h1>
+    <p id="text">Arrow keys or WASD to drive. Stay off the grass.
+Esc opens the menu, R puts you back on the track.</p>
+    <div id="menu">
+      <button id="go">Start race</button>
+      <button id="restart" hidden>Restart race</button>
+      <button id="back" hidden>Put car back on track</button>
+      <button id="track-pick"></button>
+      <button id="laps"></button>
+      <button id="level"></button>
+      <button id="full">Full screen</button>
+      <button id="rate"></button>
+    </div>
+  </div>
+</div>
+<div id="touch">
+  <button data-k="left">Left</button><button data-k="right">Right</button>
+  <button data-k="reset">Reset</button><button data-k="menu">Menu</button><button data-k="down">Brake</button><button data-k="up">Gas</button>
+</div>
+<script>
+{
+// ---------- Things to tweak ----------
+const POWER = 340, DRAG = 0.5, GRASS = 3.2; // top speed on dirt is about POWER / DRAG
+const TURN = 3.5, GRIP = 5;                 // lower GRIP = more sliding
+const CRASH = 200;                          // speed straight into a pipe that flips a car
+const CLIP_SPEED = 220, CLIP_ANGLE = 12;    // or: clip a pipe at this speed and angle (degrees) and the tyres ride up it
+const RUN = 110;                            // marshals' running speed
+const GRAVITY = 420;
+const BOOST = 45;                           // speed gained by landing on a downslope with the wheels spun up
+const TABLE = [[0,0],[45,16],[155,16],[215,0]];   // jump shapes: [distance along, height]
+const ROLLERS = [[0,0],[24,7],[48,0],[66,0],[90,7],[114,0],[132,0],[156,7],[180,0]];
+const DOUBLE = [[0,0],[45,16],[72,0],[100,0],[140,16],[210,0]];  // clear the gap or slam into the second hump
+const BIG = [[0,0],[60,24],[210,24],[290,0]];
+const MINI = [[0,0],[30,10],[90,10],[130,0]];
+const HOP = [[0,0],[30,10],[60,0]];
+const TRACKS = [
+  {name:'Meadow', hint:'Stay off the grass.', half:46, best:'rc-best-2', look:11,
+   jumps:[{x:770, y:78, a:180, shape:TABLE}],  // start point, direction in degrees
+   points:[                                 // centre line on a 1280 x 720 field
+    [650,640],[980,635],[1165,560],[1150,415],[990,375],[850,455],[690,450],[640,330],
+    [760,235],[960,225],[1135,185],[1110,80],[930,72],[700,80],[420,75],[180,90],[95,210],
+    [190,320],[380,330],[440,430],[340,490],[185,480],[95,555],[180,635],[400,640]]},
+  {name:'Club plot', hint:'The pipes are solid, and hitting or clipping one at speed flips your car.', half:65, best:'rc-best-club-3', look:9,
+   jumps:[{x:640, y:638, a:0, shape:TABLE}, {x:500, y:82, a:180, shape:ROLLERS}],
+   cell:139,                                // a 9 x 5 grid of squares; the route visits them in order
+   route:[                                  // [column, row]; squares left out become marshal areas
+    [3,4],[4,4],[5,4],[6,4],[7,4],[8,4],[8,3],[7,3],[6,3],[6,2],[7,2],[8,2],[8,1],[8,0],[7,0],[7,1],
+    [6,1],[6,0],[5,0],[5,1],[5,2],[5,3],[4,3],[3,3],[3,2],[4,2],[4,1],[4,0],[3,0],[2,0],[1,0],[0,0],
+    [0,1],[1,1],[2,1],[2,2],[2,3],[1,3],[1,2],[0,2],[0,3],[0,4],[1,4],[2,4]]},
+  {name:'Jump park', hint:'Carry speed into the jumps and line up before take-off.', half:65, best:'rc-best-park', look:9, cell:139, crew:1,
+   jumps:[{x:560, y:638, a:0, shape:TABLE}, {x:1040, y:499, a:180, shape:ROLLERS}, {x:700, y:499, a:180, shape:DOUBLE},
+          {x:420, y:360, a:0, shape:BIG}, {x:800, y:360, a:0, shape:HOP}, {x:1070, y:82, a:180, shape:MINI}, {x:84, y:200, a:90, shape:TABLE}],
+   route:[
+    [3,4],[4,4],[5,4],[6,4],[7,4],[8,4],[8,3],[7,3],[6,3],[5,3],[4,3],[3,3],[2,3],[1,3],[1,2],[2,2],[3,2],[4,2],[5,2],
+    [6,2],[7,2],[8,2],[8,1],[8,0],[7,0],[6,0],[5,0],[5,1],[4,1],[3,1],[3,0],[2,0],[2,1],[1,1],[1,0],[0,0],
+    [0,1],[0,2],[0,3],[0,4],[1,4],[2,4]]}];
+const DRIVERS = [                           // skill scales the computer cars' speed
+  {name:'You', color:'#e23a22', trim:'#fff3d0'},
+  {name:'Blue', color:'#2277d4', trim:'#ffffff', skill:.94, lane:-14},
+  {name:'Yellow', color:'#f4c21f', trim:'#2b2b2b', skill:.9, lane:12},
+  {name:'White', color:'#eeeeee', trim:'#7a3fb0', skill:.86, lane:0}];
+
+const LEVELS = {Easy:.88, Normal:1, Hard:1.08}; // multiplies every driver's skill
+
+const W = 1280, H = 720, $ = id => document.getElementById(id);
+const canvas = $('game'), ctx = canvas.getContext('2d');
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
+let seed = 7;
+const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647; // same scenery every time
+
+// ---------- Track ----------
+let track, path = [], N = 0, trees = [], pipes = [], walls = [], pockets = [], marshals = [];
+const at = i => path[((Math.round(i) % N) + N) % N];
+function splinePath(points) {               // Catmull-Rom spline through the points
+  const out = [], n = points.length;
+  points.forEach((p1, i) => {
+    const p0 = points[(i+n-1)%n], p2 = points[(i+1)%n], p3 = points[(i+2)%n];
+    const steps = Math.round(Math.hypot(p2[0]-p1[0], p2[1]-p1[1]) / 8);
+    for (let s = 0; s < steps; s++) {
+      const t = s / steps, f = k => .5 * (2*p1[k] + (p2[k]-p0[k])*t +
+        (2*p0[k]-5*p1[k]+4*p2[k]-p3[k])*t*t + (3*p1[k]-p0[k]-3*p2[k]+p3[k])*t*t*t);
+      out.push({x:f(0), y:f(1)});
+    }
+  });
+  return out;
+}
+function buildPlot({cell:c, route}) {        // turns the route into a driving line, pipes and marshal pockets
+  const cols = 9, rows = 5, h = c/2, L = (W - cols*c)/2, T = (H - rows*c)/2, n = route.length, mid = [];
+  const order = new Map(route.map((q, i) => [q.join(), i]));
+  route.forEach(([i, j], k) => {
+    const cx = L + (i+.5)*c, cy = T + (j+.5)*c, a = route[(k+n-1)%n], b = route[(k+1)%n];
+    const px = a[0]-i, py = a[1]-j, nx = b[0]-i, ny = b[1]-j;   // directions to previous and next square
+    if (px === -nx && py === -ny) {
+      for (let s = 0; s < 17; s++) { const d = h - c*s/17; mid.push({x:cx + px*d, y:cy + py*d, cell:k}); }
+      return;
+    }
+    const ux = px+nx, uy = py+ny, R = c*.9, ox = cx - ux*h, oy = cy - uy*h, arc = [];
+    for (let s = 0; s < 13; s++) {
+      const t = s/13*Math.PI/2, C = h*Math.cos(t), S = h*Math.sin(t);
+      mid.push({x:cx + ux*h - nx*C - px*S, y:cy + uy*h - ny*C - py*S, cell:k});
+    }
+    for (let s = 0; s <= 10; s++) {
+      const t = s/10*Math.PI/2, C = R*Math.cos(t), S = R*Math.sin(t);
+      arc.push([ox + ux*R - px*C - nx*S, oy + uy*R - py*C - ny*S]);
+    }
+    pipes.push(arc); pockets.push({arc, x:ox, y:oy, mx:ox + ux*21, my:oy + uy*21, a:Math.atan2(uy, ux)});
+  });
+  const solid = (a, b) => {                 // is there a pipe between two squares?
+    const p = order.get(a.join()), q = order.get(b.join());
+    if (p === undefined || q === undefined) return p !== q;
+    const d = Math.abs(p-q); return d !== 1 && d !== n-1;
+  };
+  const runs = (count, test, point) => {    // join neighbouring pieces into long pipes
+    for (let i = 0, from = -1; i <= count; i++) {
+      const on = i < count && test(i);
+      if (on && from < 0) from = i;
+      if (!on && from >= 0) { pipes.push([point(from), point(i)]); from = -1; }
+    }
+  };
+  for (let j = 0; j <= rows; j++) runs(cols, i => solid([i,j-1], [i,j]), i => [L+i*c, T+j*c]);
+  for (let i = 0; i <= cols; i++) runs(rows, j => solid([i-1,j], [i,j]), j => [L+i*c, T+j*c]);
+  for (const p of pipes) for (let i = 1; i < p.length; i++) walls.push([...p[i-1], ...p[i]]);
+  let line = mid;                           // relax the middle line a little into a racing line
+  for (let k = 0; k < 150; k++) line = line.map((p, i) => {
+    const a = line[(i+line.length-1)%line.length], b = line[(i+1)%line.length], m = mid[i];
+    const dx = (a.x+b.x)/2 - m.x, dy = (a.y+b.y)/2 - m.y, f = Math.min(1, 16/(Math.hypot(dx, dy) || 1));
+    return {x:m.x + dx*f, y:m.y + dy*f, cell:m.cell};
+  });
+  return line;
+}
+function nearest(x, y) {
+  let best = 0, d = Infinity;
+  for (let i = 0; i < N; i++) {
+    const q = (path[i].x-x)**2 + (path[i].y-y)**2;
+    if (q < d) { d = q; best = i; }
+  }
+  return {i:best, d:Math.sqrt(d)};
+}
+function plantTrees() {
+  const HALF = track.half;
+  for (let tries = 0; tries < 3000 && trees.length < 34; tries++) {
+  const t = {x:rnd()*W, y:rnd()*H, r:14 + rnd()*12};
+  if (nearest(t.x, t.y).d > HALF + t.r + 12 && trees.every(o => Math.hypot(o.x-t.x, o.y-t.y) > o.r + t.r + 4)) trees.push(t);
+  }
+}
+
+// Three stacked canvases: track (painted once), skid marks, and cars. Only the
+// top one is redrawn each frame; the browser's GPU does the stacking.
+const ground = document.createElement('canvas'), marks = $('skids');
+ground.width = W*2; ground.height = H*2; marks.width = W; marks.height = H;
+const mk = marks.getContext('2d'), g = ground.getContext('2d'); g.scale(2, 2);
+function paintGrass() {
+  g.fillStyle = '#5f8f35'; g.fillRect(0, 0, W, H);
+  for (let i = 0; i < 9000; i++) {
+    g.fillStyle = rnd() < .5 ? '#55832e' : '#6b9c3e';
+    g.fillRect(rnd()*W, rnd()*H, 2, 3 + rnd()*4);
+  }
+}
+function paintPebbles() {
+  for (let i = 0; i < 9000; i++) {
+    const p = path[Math.floor(rnd()*N)], o = (rnd()*2-1) * (track.half-3);
+    g.fillStyle = ['#a46632','#cf9358','#8f572a'][Math.floor(rnd()*3)];
+    g.save(); g.translate(p.x - Math.sin(p.a)*o + rnd()*8, p.y + Math.cos(p.a)*o); g.rotate(p.a);
+    g.globalAlpha = .55; g.fillRect(0, 0, 2 + rnd()*7, 1 + rnd()); g.restore();
+  }
+}
+function paintFinish() {
+  const s = path[0], HALF = track.half; g.save(); g.translate(s.x, s.y); g.rotate(s.a);
+  for (let r = 0; r < 12; r++) for (let c = 0; c < 2; c++) {
+    g.fillStyle = (r + c) % 2 ? '#222' : '#fff';
+    g.fillRect(c*7.5, -HALF + r*HALF/6, 7.5, HALF/6);
+  }
+  g.restore();
+}
+function paintMeadow() {
+  const HALF = track.half;
+  g.lineJoin = 'round';
+  const line = new Path2D(); path.forEach(p => line.lineTo(p.x, p.y)); line.closePath();
+  const stroke = (w, c) => { g.lineWidth = w; g.strokeStyle = c; g.stroke(line); };
+  stroke(HALF*2 + 18, '#47702a'); stroke(HALF*2 + 8, '#f3e6c4'); stroke(HALF*2, '#b9783f'); stroke(HALF*1.1, '#c08147');
+  paintPebbles();
+  path.forEach((p, i) => {                  // red and white kerb on the inside of corners
+    if (Math.abs(p.bend) < .38) return;
+    const s = Math.sign(p.bend) * (HALF + 2), q = at(i+1);
+    g.lineWidth = 9; g.strokeStyle = i % 6 < 3 ? '#d3321d' : '#fff8e8'; g.beginPath();
+    g.moveTo(p.x - Math.sin(p.a)*s, p.y + Math.cos(p.a)*s);
+    g.lineTo(q.x - Math.sin(q.a)*s, q.y + Math.cos(q.a)*s); g.stroke();
+  });
+  paintFinish(); paintJumps();
+  for (const t of trees) {
+    const blob = (x, y, r, c) => { g.fillStyle = c; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); };
+    blob(t.x+6, t.y+8, t.r, '#2b4a1855'); blob(t.x, t.y, t.r, '#2f5a20');
+    for (let k = 0; k < 6; k++) blob(t.x + Math.cos(k*1.05)*t.r*.5, t.y + Math.sin(k*1.05)*t.r*.5, t.r*.48, k > 2 && k < 5 ? '#4f8a33' : '#3d7329');
+    blob(t.x - t.r*.2, t.y - t.r*.25, t.r*.4, '#5c993c');
+  }
+}
+
+function paintPlot() {
+  const c = track.cell, L = (W - 9*c)/2, T = (H - 5*c)/2;
+  g.fillStyle = '#b47540'; g.fillRect(L, T, 9*c, 5*c);
+  g.lineJoin = g.lineCap = 'round';
+  const line = new Path2D(); path.forEach(p => line.lineTo(p.x, p.y)); line.closePath();
+  g.globalAlpha = .3; g.strokeStyle = '#8f572a';                // the worn groove
+  for (const w of [84, 60, 34]) { g.lineWidth = w; g.stroke(line); }
+  g.globalAlpha = 1; paintPebbles(); paintFinish(); paintJumps();
+  g.lineJoin = g.lineCap = 'round';
+  g.fillStyle = '#6b9c3e';
+  for (const p of pockets) { g.beginPath(); g.moveTo(p.x, p.y); p.arc.forEach(q => g.lineTo(...q)); g.fill(); }
+  const used = new Set(track.route.map(String)), post = (x, y, a) => marshals.push({hx:x, hy:y, ha:a});
+  pockets.forEach((p, i) => { if (track.crew || i % 2 === 0) post(p.mx, p.my, p.a); });
+  for (let i = 0; i < 9; i++) for (let j = 0; j < 5; j++) if (!used.has(i+','+j)) {
+    g.fillRect(L+i*c, T+j*c, c+.5, c+.5);
+    post(L + (i+.35)*c, T + (j+.4)*c, -2.3); post(L + (i+.65)*c, T + (j+.62)*c, .6);
+  }
+  for (const p of pipes) {                  // white PVC with grey couplings
+    const pipe = new Path2D(); p.forEach(q => pipe.lineTo(...q));
+    g.save(); g.translate(3, 4); g.lineWidth = 8; g.strokeStyle = '#0004'; g.stroke(pipe); g.restore();
+    g.lineWidth = 9; g.strokeStyle = '#8d8a80'; g.stroke(pipe);
+    g.lineWidth = 7; g.strokeStyle = '#f4f2ea'; g.stroke(pipe);
+    g.lineCap = 'butt'; g.setLineDash([7, c/2-7]); g.lineDashOffset = 3.5; g.lineWidth = 10; g.strokeStyle = '#b9b6ab'; g.stroke(pipe);
+    g.setLineDash([]); g.lineCap = 'round';
+  }
+}
+function height(x, y) {                     // ground height: zero except on the jumps
+  for (const {x:jx, y:jy, a, shape} of track.jumps) {
+    const cos = Math.cos(a*Math.PI/180), sin = Math.sin(a*Math.PI/180);
+    const s = (x-jx)*cos + (y-jy)*sin, side = Math.abs((y-jy)*cos - (x-jx)*sin) - track.half;
+    const skirt = track.route ? 4 : 30;     // sloping sides stop at the pipes
+    if (s <= 0 || s >= shape[shape.length-1][0] || side > skirt) continue;
+    const i = shape.findIndex(p => p[0] > s), [s0, h0] = shape[i-1], [s1, h1] = shape[i];
+    return (h0 + (h1-h0)*(s-s0)/(s1-s0)) * (side > 0 ? 1 - side/skirt : 1);
+  }
+  return 0;
+}
+function paintJumps() {
+  for (const {x, y, a, shape} of track.jumps) {
+    const w = track.half - (track.route ? 0 : 1);
+    g.save(); g.translate(x, y); g.rotate(a*Math.PI/180);
+    for (let i = 1; i < shape.length; i++) {
+      const [s0, h0] = shape[i-1], [s1, h1] = shape[i];
+      if (!h0 && !h1) continue;
+      const fill = g.createLinearGradient(s0, 0, s1, 0), up = h1 > h0, flat = h1 === h0;
+      fill.addColorStop(0, flat ? '#d39a5e' : up ? '#a96c3b' : '#8a5630');
+      fill.addColorStop(1, flat ? '#cc9256' : up ? '#e2b07a' : '#6d4122');
+      g.fillStyle = fill; g.fillRect(s0, -w, s1-s0, 2*w);
+      g.fillStyle = '#f3d3a2'; if (up) g.fillRect(s1-2, -w, 3, 2*w);          // bright lip
+      g.fillStyle = '#4a2a1455'; if (!up && !flat) g.fillRect(s1-3, -w, 6, 2*w); // shaded foot
+      if (up && s1-s0 > 30) {               // arrows on the big take-off
+        g.strokeStyle = '#fff8e8bb'; g.lineWidth = 4; g.lineCap = 'butt'; g.lineJoin = 'miter';
+        for (const o of [-w/2, 0, w/2]) { g.beginPath(); g.moveTo(s0+14, o-9); g.lineTo(s0+26, o); g.lineTo(s0+14, o+9); g.stroke(); }
+      }
+    }
+    const end = shape[shape.length-1][0];
+    for (let k = 0; k < end*2; k++) {       // clods and wheel ruts
+      const s = rnd()*end, o = (rnd()*2-1)*(w-4);
+      if (height(x + (s*Math.cos(a*Math.PI/180) - o*Math.sin(a*Math.PI/180)), y + (s*Math.sin(a*Math.PI/180) + o*Math.cos(a*Math.PI/180))) < 1) continue;
+      g.fillStyle = rnd() < .5 ? '#8f572a66' : '#e8bd8a66'; g.fillRect(s, o, 3 + rnd()*6, 1.3);
+    }
+    g.restore();
+  }
+}
+function loadTrack(i) {
+  track = TRACKS[i]; seed = 7; trees = []; pipes = []; walls = []; pockets = []; marshals = [];
+  path = track.route ? buildPlot(track) : splinePath(track.points); N = path.length;
+  for (let i = 0; i < N; i++) path[i].a = Math.atan2(at(i+1).y - at(i-1).y, at(i+1).x - at(i-1).x);
+  for (let i = 0; i < N; i++) path[i].bend = wrap(at(i+4).a - at(i-4).a);
+  if (track.points) plantTrees();
+  paintGrass(); track.points ? paintMeadow() : paintPlot(); showTrack();
+  bestLap = null; try { bestLap = +localStorage.getItem(track.best) || null; } catch {}
+}
+function showTrack() {
+  const t = $('track'); t.getContext('2d', {alpha:false}).drawImage(ground, 0, 0, t.width, t.height); stale = true;
+}
+
+// ---------- Race ----------
+let cars = [], dust = [], state = 'menu', paused = false, clock = 0, countdown = 0, bestLap = null, lost = 0;
+const keys = {}, saved = {track:0, laps:5, level:'Normal', fps:false};
+try { Object.assign(saved, JSON.parse(localStorage.getItem('rc-settings'))); } catch {}
+if (!TRACKS[saved.track]) saved.track = 0;
+let LAPS = saved.laps, stale = true;
+
+function newRace() {
+  if (track !== TRACKS[saved.track]) loadTrack(saved.track);
+  cars = DRIVERS.map((d, i) => {
+    const slot = DRIVERS.length - 1 - i, back = -5 - slot*5, p = at(back), o = slot % 2 ? 19 : -19;
+    return {...d, x:p.x - Math.sin(p.a)*o, y:p.y + Math.cos(p.a)*o, a:p.a, px:0, py:0, pa:p.a, vx:0, vy:0, steer:0,
+            prog:back, laps:0, lapStart:0, best:null, done:null, slip:0, stuck:0, crash:null, z:0, pz:0, vz:0, ground:0, slope:0, air:0, gas:0, revs:0, boosted:0, off:false};
+  });
+  for (const c of cars) { c.px = c.x; c.py = c.y; }
+  for (const m of marshals) Object.assign(m, {x:m.hx, y:m.hy, px:m.hx, py:m.hy, a:m.ha, head:m.ha, lift:0, stride:0, job:null});
+  LAPS = saved.laps; dust = []; clock = 0; lost = 0; countdown = 3; state = 'countdown'; paused = false;
+  mk.clearRect(0, 0, W, H); hidePanel();
+}
+function hidePanel() { $('panel').hidden = true; document.activeElement?.blur(); }
+function showPanel(title, text, go) {
+  $('title').textContent = title; $('text').textContent = text; $('go').textContent = go;
+  $('restart').hidden = !paused; $('back').hidden = !(paused && state === 'race' && !cars[0].crash);
+  labels(); $('panel').hidden = false; $('go').focus({preventScroll:true});
+}
+const moved = () => track !== TRACKS[saved.track];   // picked another track while paused
+function labels() {
+  const live = state === 'race' || state === 'countdown';
+  $('track-pick').textContent = 'Track: ' + TRACKS[saved.track].name + (live && moved() ? ' (new race)' : '');
+  if (paused) {
+    $('go').textContent = moved() ? 'Start new race' : 'Resume';
+    $('text').textContent = moved() ? `Esc to start on ${TRACKS[saved.track].name}` : 'Esc to resume';
+    $('restart').hidden = moved(); $('back').hidden = moved() || state !== 'race' || !!cars[0].crash;
+  }
+  $('laps').textContent = `Laps: ${saved.laps}` + (live && saved.laps !== LAPS ? ' (next race)' : '');
+  $('level').textContent = 'Opponents: ' + saved.level;
+  $('rate').textContent = 'Show frame rate: ' + (saved.fps ? 'on' : 'off');
+  $('full').hidden = !document.fullscreenEnabled;
+  $('full').textContent = document.fullscreenElement ? 'Leave full screen' : 'Full screen';
+  $('fps').hidden = !saved.fps;
+}
+function pause() {
+  if (paused || (state !== 'race' && state !== 'countdown')) return;
+  paused = true; for (const k in keys) keys[k] = false;
+  showPanel('Paused', 'Esc to resume', 'Resume');
+}
+function showStart() {
+  newRace(); state = 'menu'; stale = true;
+  showPanel('RC dirt racer', `Arrow keys or WASD to drive. ${track.hint}\nEsc opens the menu, R puts you back on the track. Left and right change settings.`, 'Start race');
+}
+function resume() { if (moved()) return newRace(); paused = false; hidePanel(); }
+function putBack(c) {
+  if (c.crash) return;                      // upside down: wait for the marshal
+  const p = at(c.prog);
+  Object.assign(c, {x:p.x, y:p.y, a:p.a, vx:0, vy:0, px:p.x, py:p.y, pa:p.a, stuck:0, vz:0, slope:0, air:0, revs:0});
+  c.z = c.pz = c.ground = height(c.x, c.y); lost = 0; stale = true;
+}
+function autopilot(c) {
+  let lane = c.lane, care = 1;
+  for (const o of cars) if (o.crash && o.crash.at !== null) { // steer round a flipped car
+    let gap = o.crash.at - c.prog; gap -= Math.round(gap/N)*N;
+    if (gap < -4 || gap > 34) continue;
+    const q = at(o.crash.at), off = (o.y-q.y)*Math.cos(q.a) - (o.x-q.x)*Math.sin(q.a);
+    lane = clamp(off > 0 ? Math.min(lane, off-38) : Math.max(lane, off+38), -34, 34); care = .75;
+  }
+  const p = at(c.prog + track.look), tx = p.x - Math.sin(p.a)*lane, ty = p.y + Math.cos(p.a)*lane;
+  const err = wrap(Math.atan2(ty - c.y, tx - c.x) - c.a);
+  let bend = 0;
+  for (let k = 4; k < 20; k += 2) bend = Math.max(bend, Math.abs(at(c.prog + k).bend));
+  const want = care * c.skill * LEVELS[saved.level] * clamp(330 - bend*190, 165, 310), v = Math.hypot(c.vx, c.vy);
+  return {steer:clamp(err*3, -1, 1), gas:v < want ? 1 : v > want + 35 ? -.7 : 0};
+}
+const flying = c => !!c.crash && c.crash.t < c.crash.air;
+function flip(c, far, speed) {
+  c.crash = {t:0, x:c.x, y:c.y, spin:(Math.random() < .5 ? -1 : 1)*4, helper:null, fix:null, at:null, over:false,
+             air:far ? .45 + speed/600 : .7, turns:far ? 5 : 3, high:far ? 1.8 : 1};
+  c.steer = 0;
+}
+function ride(c, dt) {                      // follow the ground, take off, land
+  const ground = height(c.x, c.y), rate = (ground - c.ground)/dt, speed = Math.hypot(c.vx, c.vy);
+  c.ground = ground;
+  if (!c.air && rate >= c.vz - GRAVITY*dt - 1) {
+    c.z = ground; c.vz = rate; c.slope = speed > 20 ? clamp(rate/speed, -.5, .5) : 0; return;
+  }
+  c.air += dt; c.revs = c.gas > 0 ? c.revs + dt : 0;   // wheels spin up only while the throttle is held
+  c.slope = 0; c.vz -= GRAVITY*dt; c.z += c.vz*dt;
+  if (c.z > ground) return;
+  const thump = rate - c.vz, long = c.air > .25; // landing on a downslope is softer than on the flat
+  c.z = ground; c.vz = rate; c.air = 0;
+  if (thump > 60) {
+    const keep = 1 - clamp((thump-60)/600, 0, .15); c.vx *= keep; c.vy *= keep;
+    for (let k = 0; k < 8; k++) dust.push({x:c.x, y:c.y, vx:c.vx*.3 + Math.random()*90-45, vy:c.vy*.3 + Math.random()*90-45, t:0, off:c.off});
+  }
+  const crooked = Math.abs(wrap(Math.atan2(c.vy, c.vx) - c.a));
+  if (long && rate < -20 && crooked < .35 && c.revs > .1) {   // spinning tyres bite on the downslope
+    const kick = BOOST * Math.min(1, c.revs/.4), cos = Math.cos(c.a), sin = Math.sin(c.a);
+    c.vx += cos*kick; c.vy += sin*kick; c.boosted = .7;
+    for (let k = 0; k < 12; k++) dust.push({x:c.x - cos*14, y:c.y - sin*14, vx:-cos*(40 + Math.random()*110) + Math.random()*50-25, vy:-sin*(40 + Math.random()*110) + Math.random()*50-25, t:0, off:c.off});
+  }
+  c.revs = 0;
+  if (long && speed > 180 && crooked > .7 && crooked < 2.4 && walls.length) { flip(c, false, speed); c.vx *= .7; c.vy *= .7; }
+}
+const loose = c => c.z - c.ground > 1.5;    // wheels off the ground
+function hitPipes(c) {                      // the car is two circles, nose and tail
+  const reach = c.crash ? 20 : 14;          // a flipped car is just one circle
+  for (const o of c.crash ? [0] : [8, -8]) for (const [x1, y1, x2, y2] of walls) {
+    const cos = Math.cos(c.a), sin = Math.sin(c.a), x = c.x + cos*o, y = c.y + sin*o;
+    const ex = x2-x1, ey = y2-y1, t = clamp(((x-x1)*ex + (y-y1)*ey) / (ex*ex + ey*ey), 0, 1);
+    const dx = x - x1 - ex*t, dy = y - y1 - ey*t, d = Math.hypot(dx, dy);
+    if (d >= reach || !d) continue;
+    const nx = dx/d, ny = dy/d, hit = c.vx*nx + c.vy*ny;
+    c.x += nx*(reach-d); c.y += ny*(reach-d);
+    const speed = Math.hypot(c.vx, c.vy), head = hit < -CRASH;
+    const clip = !head && speed > CLIP_SPEED && -hit > speed*Math.sin(CLIP_ANGLE*Math.PI/180);
+    if (!c.crash && (head || clip)) {
+      flip(c, clip, speed);
+      if (clip) { c.vx *= .85; c.vy *= .85; }                                   // up and over, momentum kept
+      else { c.vx = (c.vx - 1.5*hit*nx)*.5; c.vy = (c.vy - 1.5*hit*ny)*.5; }    // bounces back
+      for (let k = 0; k < 14; k++) dust.push({x, y, vx:Math.random()*120-60 + nx*40, vy:Math.random()*120-60 + ny*40, t:0, off:false});
+      return;
+    } else if (hit < 0) {
+      c.vx -= 1.3*hit*nx; c.vy -= 1.3*hit*ny;
+      c.a += clamp(-hit/90, 0, .12) * Math.sign(o) * (cos*ny - sin*nx); // the knock turns the car along the pipe
+    }
+  }
+}
+function nearestAhead(c) {                  // with pipes, only look along the car's own lane
+  let best = 0, d = Infinity;
+  for (let k = -12; k <= 12; k++) {
+    const p = at(c.prog + k), q = (p.x-c.x)**2 + (p.y-c.y)**2;
+    if (q < d) { d = q; best = k; }
+  }
+  return best;
+}
+function tumble(c, dt) {                    // a flipped car slides to a stop, then gets put back
+  const k = c.crash; k.t += dt;
+  const up = k.t < k.air, f = Math.exp((up ? -.3 : -4.5)*dt);
+  c.ground = c.z = height(c.x, c.y); c.vz = c.slope = c.air = 0;
+  k.at = up ? null : nearest(c.x, c.y).i;  // where on the course it is lying
+  if (k.fix) {
+    const q = k.fix, u = q.t = Math.min(1, q.t + dt/q.time);
+    c.x = q.x0 + (q.x-q.x0)*u; c.y = q.y0 + (q.y-q.y0)*u; c.a = q.a0 + (q.a-q.a0)*u;
+    if (u === 1) { c.prog = q.prog; c.vx = c.vy = 0; c.stuck = 0; c.crash = null; }
+    return;
+  }
+  const x0 = c.x, y0 = c.y;
+  c.vx *= f; c.vy *= f; k.spin *= f; c.x += c.vx*dt; c.y += c.vy*dt; c.a += k.spin*dt;
+  const mx = (W - 9*track.cell)/2 + 20, my = (H - 5*track.cell)/2 + 20;   // never leaves the plot
+  if (c.x < mx || c.x > W-mx) { c.x = clamp(c.x, mx, W-mx); c.vx *= -.4; }
+  if (c.y < my || c.y > H-my) { c.y = clamp(c.y, my, H-my); c.vy *= -.4; }
+  if (walls.some(w => crosses(x0, y0, c.x, c.y, ...w))) k.over = true;
+}
+function crosses(ax, ay, bx, by, cx, cy, dx, dy) {   // does line a-b cut line c-d?
+  const side = (px, py, qx, qy, x, y) => (qx-px)*(y-py) - (qy-py)*(x-px) > 0;
+  return side(ax, ay, bx, by, cx, cy) !== side(ax, ay, bx, by, dx, dy) && side(cx, cy, dx, dy, ax, ay) !== side(cx, cy, dx, dy, bx, by);
+}
+function squareAt(x, y) {                   // which square of the route is this? -1 if none
+  const c = track.cell, i = Math.floor((x - (W-9*c)/2)/c), j = Math.floor((y - (H-5*c)/2)/c);
+  return track.route.findIndex(q => q[0] === i && q[1] === j);
+}
+function pickUp(c, m) {
+  const k = c.crash, n = track.route.length, here = squareAt(c.x, c.y), from = squareAt(k.x, k.y);
+  let gap = here - from; gap -= Math.round(gap/n)*n;
+  // Still on the same stretch of track: turn it over where it lies. Over a pipe: back to where it hit.
+  const stay = here >= 0 && (Math.abs(gap) <= 1 || (!k.over && Math.abs(gap) <= 4));
+  const gx = stay ? c.x : k.x, gy = stay ? c.y : k.y, square = stay ? here : from;
+  let prog = c.prog, near = Infinity;
+  for (let i = -80; i <= 80; i++) {
+    const p = at(c.prog + i), off = Math.abs(p.cell - square), d = Math.hypot(p.x-gx, p.y-gy);
+    if ((off <= 1 || off === n-1) && d < near) { near = d; prog = c.prog + i; }
+  }
+  const p = at(prog), lim = track.half - 30;
+  const o = clamp((gy-p.y)*Math.cos(p.a) - (gx-p.x)*Math.sin(p.a), -lim, lim);
+  const asIs = stay && near < 78;           // further out than that is a marshal's pocket
+  const x = asIs ? c.x : p.x - Math.sin(p.a)*o, y = asIs ? c.y : p.y + Math.cos(p.a)*o;
+  const time = Math.max(.7, Math.hypot(x-c.x, y-c.y)/RUN);
+  k.fix = {t:0, time, stay, prog, x0:c.x, y0:c.y, a0:c.a, mx:m.x-c.x, my:m.y-c.y, x, y, a:c.a + wrap(p.a - c.a)};
+}
+function moveMarshals(dt) {
+  for (const c of cars) if (c.crash && !c.crash.helper && !flying(c)) { // once it lands, the nearest free marshal goes
+    const free = marshals.filter(m => !m.job).sort((a, b) => Math.hypot(a.x-c.x, a.y-c.y) - Math.hypot(b.x-c.x, b.y-c.y))[0];
+    if (free) { free.job = c; c.crash.helper = free; }
+  }
+  for (const m of marshals) {
+    m.px = m.x; m.py = m.y;
+    if (m.job && !m.job.crash) m.job = null;
+    const c = m.job; let tx = m.hx, ty = m.hy, look = m.ha, body = m.ha, quick = 7;
+    if (c) {                                // stand on the side of the car nearest home
+      const d = Math.hypot(m.hx-c.x, m.hy-c.y) || 1; tx = c.x + (m.hx-c.x)/d*21; ty = c.y + (m.hy-c.y)/d*21;
+    }
+    const dx = tx-m.x, dy = ty-m.y, d = Math.hypot(dx, dy), go = Math.min(d, RUN*dt);
+    let high = 0;
+    const hop = () => walls.some(([x1, y1, x2, y2]) => {
+      const ex = x2-x1, ey = y2-y1, t = clamp(((m.x-x1)*ex + (m.y-y1)*ey) / (ex*ex + ey*ey), 0, 1);
+      return Math.hypot(m.x-x1-ex*t, m.y-y1-ey*t) < 14;
+    });
+    if (c && c.crash.fix) {                 // turn the car over, carrying it if need be
+      const q = c.crash.fix, x = c.x + q.mx, y = c.y + q.my;
+      if (q.time > .7) { m.stride += Math.hypot(x-m.x, y-m.y); high = hop() ? 1 : 0; }
+      m.x = x; m.y = y; look = body = Math.atan2(c.y-y, c.x-x); quick = 12;
+    } else if (d > 1 && !(c && c.crash.t < .5)) {
+      m.x += dx/d*go; m.y += dy/d*go; m.stride += go; look = body = Math.atan2(dy, dx); quick = 12;
+      high = hop() ? 1 : 0;                 // hop over pipes
+    } else if (c) {
+      m.stride = 0; look = body = Math.atan2(c.y-m.y, c.x-m.x); quick = 12;
+      if (c.crash.t > c.crash.air + .1 && Math.hypot(c.vx, c.vy) < 30) pickUp(c, m);
+    } else {                                // on post: watch the closest car
+      m.stride = 0; let near = 240;
+      for (const o of cars) {
+        const q = Math.hypot(o.x-m.x, o.y-m.y);
+        if (q < near) { near = q; look = Math.atan2(o.y-m.y, o.x-m.x); }
+      }
+      body = m.ha + clamp(wrap(look - m.ha), -Math.PI, Math.PI)*.5; // shoulders follow half way
+    }
+    m.head += wrap(look - m.head) * Math.min(1, dt*quick);
+    m.a += wrap(body - m.a) * Math.min(1, dt*quick*.6);
+    m.lift += (high - m.lift) * Math.min(1, dt*14);
+  }
+}
+function step(dt) {
+  moveMarshals(dt);
+  if (state === 'countdown') { if ((countdown -= dt) <= 0) state = 'race'; return; }
+  clock += dt;
+  for (const c of cars) {
+    c.px = c.x; c.py = c.y; c.pa = c.a; c.pz = c.z;
+    if (c.crash) { tumble(c, dt); continue; }
+    const me = c === cars[0];
+    const input = me && !c.done
+      ? {steer:(keys.right?1:0) - (keys.left?1:0), gas:keys.up ? 1 : keys.down ? -.7 : 0}
+      : autopilot(me ? {...c, skill:.6, lane:0} : c);
+    c.gas = input.gas; c.boosted = Math.max(0, c.boosted - dt);
+    c.steer += (input.steer - c.steer) * Math.min(1, dt*12);
+    let cos = Math.cos(c.a), sin = Math.sin(c.a), fwd = c.vx*cos + c.vy*sin;
+    c.a += c.steer * TURN * clamp(fwd/110, -.7, 1) * dt * (loose(c) ? .1 : 1);
+    cos = Math.cos(c.a); sin = Math.sin(c.a);
+    fwd = c.vx*cos + c.vy*sin; let side = c.vy*cos - c.vx*sin;
+    if (loose(c)) { fwd -= fwd*.15*dt; c.slip = 0; }        // in the air: no drive, brakes or grip
+    else {
+      fwd += (input.gas*POWER*(input.gas < 0 && fwd < 0 ? .5 : 1) - fwd*(c.off ? GRASS : DRAG) - c.slope*GRAVITY*.5) * dt;
+      side *= Math.exp(-GRIP*dt); c.slip = Math.abs(side);
+    }
+    c.vx = cos*fwd - sin*side; c.vy = sin*fwd + cos*side;
+    c.x += c.vx*dt; c.y += c.vy*dt; ride(c, dt);
+    if (c.crash) continue;
+
+    if (c.x < 14 || c.x > W-14) { c.x = clamp(c.x, 14, W-14); c.vx *= -.4; }
+    if (c.y < 14 || c.y > H-14) { c.y = clamp(c.y, 14, H-14); c.vy *= -.4; }
+    for (const t of trees) {
+      const dx = c.x-t.x, dy = c.y-t.y, d = Math.hypot(dx, dy) || 1, r = t.r*.75 + 11;
+      if (d < r) {
+        const nx = dx/d, ny = dy/d, hit = c.vx*nx + c.vy*ny;
+        c.x = t.x + nx*r; c.y = t.y + ny*r;
+        if (hit < 0) { c.vx -= 1.4*hit*nx; c.vy -= 1.4*hit*ny; }
+      }
+    }
+    // Progress only counts when it is continuous, so cutting across the grass gains nothing.
+    let move;
+    if (walls.length) move = nearestAhead(c);
+    else {
+      const near = nearest(c.x, c.y); c.off = near.d > track.half + 3;
+      move = near.i - ((c.prog % N) + N) % N;
+      if (move > N/2) move -= N; if (move < -N/2) move += N;
+    }
+    if (Math.abs(move) < 30) { c.prog += move; if (me) lost = 0; } else if (me) lost += dt;
+    if (!c.done && c.prog >= (c.laps + 1) * N) {
+      const lap = clock - c.lapStart; c.laps++; c.lapStart = clock;
+      if (!c.best || lap < c.best) c.best = lap;
+      if (me && (!bestLap || lap < bestLap)) { bestLap = lap; try { localStorage.setItem(track.best, lap); } catch {} }
+      if (c.laps >= LAPS) { c.done = clock; if (me) finish(); }
+    }
+    const speed = Math.hypot(c.vx, c.vy);
+    if (!me || c.done) { c.stuck = speed < 20 ? c.stuck + dt : 0; if (c.stuck > 1.5) putBack(c); } // a marshal frees it
+    if (!loose(c) && (c.slip > 45 || (c.off && speed > 40))) for (const o of [-7, 7]) {
+      const x = c.x - cos*10 - sin*o, y = c.y - sin*10 + cos*o;
+      mk.fillStyle = c.off ? '#4a6a2526' : '#5a341530'; mk.fillRect(x-1.5, y-1.5, 3, 3);
+    }
+    if (dust.length < 260 && !loose(c) && speed > 60 && Math.random() < dt*(c.slip > 45 || c.off ? 45 : 10))
+      dust.push({x:c.x - cos*14, y:c.y - sin*14, vx:c.vx*.15 + Math.random()*20-10, vy:c.vy*.15 + Math.random()*20-10, t:0, off:c.off});
+  }
+  for (let i = 0; i < cars.length; i++) for (let j = i+1; j < cars.length; j++) {
+    const a = cars[i], b = cars[j]; if (flying(a) || flying(b) || Math.abs(a.z - b.z) > 9) continue;
+    const dx = b.x-a.x, dy = b.y-a.y, d = Math.hypot(dx, dy) || 1;
+    if (d > 25) continue;
+    const nx = dx/d, ny = dy/d, push = 25-d, hit = (b.vx-a.vx)*nx + (b.vy-a.vy)*ny;
+    const wa = !a.crash === !b.crash ? .5 : a.crash ? 0 : 1, wb = 1 - wa;   // a flipped car stays put
+    a.x -= nx*push*wa; a.y -= ny*push*wa; b.x += nx*push*wb; b.y += ny*push*wb;
+    if (hit < 0) { const k = hit*1.4; a.vx += k*wa*nx; a.vy += k*wa*ny; b.vx -= k*wb*nx; b.vy -= k*wb*ny; }
+  }
+  if (walls.length) for (const c of cars) if (!c.crash?.fix && !flying(c)) hitPipes(c);
+  for (const p of dust) { p.t += dt; p.x += p.vx*dt; p.y += p.vy*dt; }
+  dust = dust.filter(p => p.t < .8);
+}
+const order = () => [...cars].sort((a, b) => (a.done || 1e9) - (b.done || 1e9) || b.prog - a.prog);
+const fmt = (t, n = 1) => { const u = 10**n, v = Math.floor(t*u)/u, s = v % 60; return Math.floor(v/60) + ':' + s.toFixed(n).padStart(3+n, '0'); };
+function finish() {
+  state = 'finished';
+  const place = order().indexOf(cars[0]) + 1;
+  showPanel(['You win!', 'Second place', 'Third place', 'Last place'][place-1],
+    `Race time ${fmt(cars[0].done, 2)}\nBest lap ${fmt(cars[0].best, 2)}`, 'Race again');
+}
+
+// ---------- Drawing ----------
+function sprite(w, h, paint) {                // paint once, centred, then reuse as an image
+  const s = document.createElement('canvas'), g = s.getContext('2d');
+  s.width = w*3; s.height = h*3; g.setTransform(3, 0, 0, 3, w*1.5, h*1.5); paint(g);
+  return (x, y, a = 0, k = 1, ky = k) => {
+    ctx.translate(x, y); if (a) ctx.rotate(a);
+    ctx.drawImage(s, -w*k/2, -h*ky/2, w*k, h*ky);
+    if (a) ctx.rotate(-a); ctx.translate(-x, -y);
+  };
+}
+const box = (g, x, y, w, h, r, f) => { g.fillStyle = f; g.beginPath(); g.roundRect(x, y, w, h, r); g.fill(); };
+const shadow = sprite(40, 28, g => box(g, -17, -11, 34, 22, 5, '#0004'));
+const wheel = sprite(12, 8, g => box(g, -5, -3, 10, 6, 2, '#1c1c1c'));
+const puff = c => sprite(20, 20, g => { g.fillStyle = c; g.beginPath(); g.arc(0, 0, 9, 0, 7); g.fill(); });
+const dirtPuff = puff('#e6c193'), grassPuff = puff('#b9c98a');
+const bodies = DRIVERS.map(c => sprite(42, 30, g => {
+  box(g, -12, -9, 3, 18, 0, '#555'); box(g, 9, -9, 2, 18, 0, '#555');
+  for (const s of [-1, 1]) box(g, -16, s*10-3.5, 11, 7, 2, '#1c1c1c');
+  g.fillStyle = c.color; g.beginPath();
+  g.moveTo(18, -3); g.lineTo(18, 3); g.lineTo(6, 7); g.lineTo(-13, 6); g.lineTo(-13, -6); g.lineTo(6, -7); g.fill();
+  box(g, -10, -1.5, 27, 3, 0, c.trim); box(g, -4, -4.5, 9, 9, 3, '#20303a');
+  box(g, -19, -10, 5, 20, 1.5, c.color); box(g, -17.5, -10, 1.5, 20, 0, c.trim);
+}));
+const bellies = DRIVERS.map(c => sprite(42, 30, g => {      // underside of a flipped car
+  box(g, -12, -9, 3, 18, 0, '#999'); box(g, 9, -9, 2, 18, 0, '#999');
+  for (const s of [-1, 1]) {
+    box(g, -16, s*10-3.5, 11, 7, 2, '#1c1c1c'); box(g, 5, s*10-3, 10, 6, 2, '#1c1c1c');
+    for (const x of [-14, -11, -8, 7, 10, 13]) box(g, x, s*10-3, 1, 6, 0, '#555');
+  }
+  box(g, -14, -6, 31, 12, 4, '#3a3d42'); box(g, -9, -3.5, 15, 7, 1, '#6d7278'); box(g, 14, -4, 4, 8, 2, c.color); box(g, -19, -9, 4, 18, 1.5, c.color);
+}));
+const oval = (g, x, y, rx, ry, c) => { g.fillStyle = c; g.beginPath(); g.ellipse(x, y, rx, ry, 0, 0, 7); g.fill(); };
+const manShadow = sprite(26, 26, g => oval(g, 0, 0, 10, 10, '#0004'));
+const shoe = sprite(12, 8, g => oval(g, 0, 0, 5, 2.8, '#26303f')), hand = sprite(12, 8, g => oval(g, 0, 0, 5, 2.6, '#e0ac82'));
+const vest = sprite(16, 26, g => { oval(g, 0, 0, 6, 11.5, '#ff7a1a'); box(g, -5, -7, 10, 2.4, 0, '#f7f25a'); box(g, -5, 4.6, 10, 2.4, 0, '#f7f25a'); });
+const head = sprite(24, 16, g => { oval(g, 1.5, 0, 5.5, 5, '#e0ac82'); oval(g, 5, 0, 5, 4, '#f4f2ea'); oval(g, 0, 0, 5.6, 5.6, '#2b3a55'); oval(g, -1, 0, 1.3, 1.3, '#f4f2ea'); });
+function drawMarshal(m, mix) {
+  const x = m.px + (m.x-m.px)*mix, y = m.py + (m.y-m.py)*mix, k = 1 + m.lift*.3, up = 4 + m.lift*9;
+  const cos = Math.cos(m.a), sin = Math.sin(m.a), s = m.stride ? Math.sin(m.stride*.16)*7 : 0;
+  const reach = m.job?.crash?.fix ? 6 : 0;
+  const limb = (part, f, o) => part(x + cos*f - sin*o, y + sin*f + cos*o, m.a, k);
+  manShadow(x + up*.8, y + up);
+  if (m.stride) { limb(shoe, s, -4); limb(shoe, -s, 4); }
+  limb(hand, 5 - s*.7 + reach, -8 + reach*.4); limb(hand, 5 + s*.7 + reach, 8 - reach*.4);
+  vest(x, y, m.a, k); head(x, y, m.head, k);
+}
+function drawFlip(c, i, x, y, a) {          // roll the car about its long axis
+  const k = c.crash, t = k.fix ? k.fix.t : Math.min(1, k.t/k.air);
+  const roll = Math.PI*(k.fix ? 1 + Math.min(1, t*k.fix.time/.6) : k.turns*t);
+  const cos = Math.cos(roll), high = Math.sin(Math.PI*t)*(k.fix ? 1 : k.high), size = 1 + high*.3 + c.z/110;
+  shadow(x + 3 + high*12, y + 5 + high*16, a);
+  (cos > 0 ? bodies : bellies)[i](x, y, a, size, size*Math.max(.35, Math.abs(cos)));
+}
+function drawCar(c, i, mix) {                 // mix blends the last two physics steps
+  const x = c.px + (c.x - c.px)*mix, y = c.py + (c.y - c.py)*mix, a = c.pa + (c.a - c.pa)*mix;
+  if (c.crash) return drawFlip(c, i, x, y, a);
+  const cos = Math.cos(a), sin = Math.sin(a);
+  const z = c.pz + (c.z - c.pz)*mix, k = 1 + z/110, up = Math.max(0, z - c.ground);   // higher looks bigger
+  shadow(x + 3 + up*.55, y + 5 + up*.8, a, 1 + c.ground/110);
+  for (const o of [-10*k, 10*k]) wheel(x + cos*10*k - sin*o, y + sin*10*k + cos*o, a + c.steer*.45, k);
+  bodies[i](x, y, a, k);
+  const ax = x - cos*8, ay = y - sin*8, tx = ax - c.vx*.02 + 2, ty = ay - (15 + c.vy*.02)*k;
+  ctx.strokeStyle = '#222'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(tx, ty); ctx.stroke();
+  ctx.fillStyle = c.trim; ctx.fillRect(tx-2, ty-2, 4, 4);
+}
+const shown = {};
+function put(id, text) { if (shown[id] !== text) $(id).textContent = shown[id] = text; }
+function say(text, size, y, x = W/2) {
+  ctx.font = `italic 800 ${size}px "Barlow Condensed","Arial Narrow",sans-serif`; ctx.textAlign = 'center';
+  ctx.lineWidth = size/8; ctx.lineJoin = 'round'; ctx.strokeStyle = '#24210f'; ctx.fillStyle = '#fff8e8';
+  ctx.strokeText(text, x, y); ctx.fillText(text, x, y);
+}
+function draw(mix = 1) {
+  const k = canvas.width / W;
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  for (const p of dust) {
+    ctx.globalAlpha = .4 * (1 - p.t/.8);
+    (p.off ? grassPuff : dirtPuff)(p.x, p.y, 0, (3 + p.t*14)/9);
+  }
+  ctx.globalAlpha = 1;
+  for (let i = cars.length - 1; i >= 0; i--) if (!flying(cars[i])) drawCar(cars[i], i, mix);
+  for (const m of marshals) drawMarshal(m, mix);
+  cars.forEach((c, i) => { if (flying(c)) drawCar(c, i, mix); });
+  if (state === 'countdown') say(Math.ceil(countdown), 170, 400);
+  else if (state === 'race' && clock < .9) say('Go!', 170, 400);
+  else if (state === 'race' && lost > 1) say('Missed part of the track: go back or press R', 44, 360);
+  const me = cars[0];
+  if (me.crash && me.crash.t > me.crash.air && !me.crash.fix) say('Marshal!', 30, me.y < 80 ? me.y + 50 : me.y - 32, clamp(me.x, 60, W-60));
+  if (me.boosted && !me.crash) say('Boost!', 26, me.y < 80 ? me.y + 46 : me.y - 30, clamp(me.x, 50, W-50));
+  put('lap', Math.min(me.laps + 1, LAPS) + '/' + LAPS);
+  put('pos', order().indexOf(me) + 1 + '/' + cars.length);
+  put('time', fmt(me.done || clock));
+  put('best', bestLap ? fmt(bestLap, 2) : '–');
+}
+
+// ---------- Input and main loop ----------
+const KEY = {ArrowUp:'up', KeyW:'up', ArrowDown:'down', KeyS:'down', ArrowLeft:'left', KeyA:'left', ArrowRight:'right', KeyD:'right'};
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const open = !$('panel').hidden, dir = KEY[e.code];
+  if (dir) e.preventDefault();
+  if (dir && !open) keys[dir] = true;
+  if (e.repeat) return;
+  if (open && (dir === 'up' || dir === 'down')) {
+    const list = [...$('menu').children].filter(b => !b.hidden), i = list.indexOf(document.activeElement);
+    list[(i + (dir === 'up' ? -1 : 1) + list.length) % list.length].focus();
+  }
+  const setting = open && SETTINGS[document.activeElement?.id];
+  if (setting && (dir === 'left' || dir === 'right')) setting(dir === 'left' ? -1 : 1);
+  if (setting && e.code === 'Enter') { e.preventDefault(); $('go').click(); return; }   // Enter goes, arrows change
+  if (e.code === 'KeyR' && state === 'race' && !paused) putBack(cars[0]);
+  if (e.code === 'Escape' || e.code === 'KeyP') { e.preventDefault(); paused ? resume() : pause(); }
+  if (e.code === 'Enter' && open && !$('menu').contains(document.activeElement)) { e.preventDefault(); $('go').click(); }
+});
+addEventListener('keyup', e => { if (KEY[e.code]) keys[KEY[e.code]] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+document.addEventListener('fullscreenchange', () => { labels(); if (!document.fullscreenElement) pause(); }); // Esc leaves full screen first
+const save = () => { labels(); try { localStorage.setItem('rc-settings', JSON.stringify(saved)); } catch {} };
+const next = (list, v, way) => list[(list.indexOf(v) + way + list.length) % list.length];
+if (!LEVELS[saved.level]) saved.level = 'Normal';
+$('go').onclick = () => paused ? resume() : newRace();
+$('restart').onclick = newRace;
+$('back').onclick = () => { putBack(cars[0]); resume(); };
+const SETTINGS = {                           // way is 1 for right arrow or a click, -1 for left arrow
+  'track-pick': way => {
+    saved.track = (saved.track + way + TRACKS.length) % TRACKS.length; save();
+    if (!paused) { showStart(); $('track-pick').focus(); }
+  },
+  laps: way => { saved.laps = next([3, 5, 10], saved.laps, way); save(); },
+  level: way => { saved.level = next(Object.keys(LEVELS), saved.level, way); save(); },
+  rate: () => { saved.fps = !saved.fps; save(); },
+};
+for (const id in SETTINGS) $(id).onclick = () => SETTINGS[id](1);
+$('full').onclick = () => { (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {}); };
+document.querySelectorAll('[data-k]').forEach(b => {
+  b.onpointerdown = e => { e.preventDefault(); if (b.dataset.k === 'menu') paused ? resume() : pause(); else if (b.dataset.k === 'reset') { if (state === 'race' && !paused) putBack(cars[0]); } else keys[b.dataset.k] = true; };
+  b.onpointerup = b.onpointercancel = b.onpointerleave = () => { keys[b.dataset.k] = false; };
+  b.oncontextmenu = e => e.preventDefault();
+});
+function resize() {
+  const r = $('stage').getBoundingClientRect(), s = Math.min(r.width/W, r.height/H), d = Math.min(devicePixelRatio || 1, 2);
+  for (const c of [$('track'), marks, canvas]) { c.style.width = W*s + 'px'; c.style.height = H*s + 'px'; }
+  const size = (c, w) => { c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(w*H/W)); };
+  size($('track'), W*s*d); size(canvas, Math.min(W*s*d, 1920)); // moving layer capped so 4K screens stay quick
+  showTrack();
+}
+const watcher = new ResizeObserver(resize); watcher.observe($('stage'));
+let last = 0, spare = 0, frames = 0, since = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  frames++;
+  if (now - since > 500) { put('fps', Math.round(frames*1000/(now - since)) + ' fps'); frames = 0; since = now; }
+  const idle = paused || state === 'menu';
+  spare = idle ? 0 : spare + Math.min(.1, (now - last) / 1000); last = now;
+  for (; spare >= 1/120; spare -= 1/120) step(1/120);
+  if (!idle || stale) { stale = false; draw(idle ? 1 : spare*120); }
+}
+loadTrack(saved.track); resize(); showStart();
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
